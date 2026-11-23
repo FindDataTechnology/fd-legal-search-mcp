@@ -291,7 +291,7 @@
   ],
   "registry": {
     "entry_path": "/fd-legal-search-mcp",
-    "upstream": "http://100.64.0.11:31884/mcp",
+    "upstream": "<upstream-mcp-endpoint>",
     "expected_tool_count": 10
   }
 }

@@ -18,12 +18,12 @@
 
 | env | 用途 |
 |---|---|
-| `FDLEX_LAW_DATABASE_URL` | law_db（fdbiz_ro@100.64.0.5:5432/law_db，只读） |
+| `FDLEX_LAW_DATABASE_URL` | law_db（fdbiz_ro@<db-host>:5432/law_db，只读） |
 | `FDLEX_WENSHU_DATABASE_URL` | wenshu_db（同实例另一库） |
-| `FDLEX_QDRANT_URL` | Qdrant（http://100.64.0.9:6333） |
+| `FDLEX_QDRANT_URL` | Qdrant（http://<qdrant-host>:6333） |
 | `FDLEX_QDRANT_COLLECTION` | law_chunks_v2 |
 | `FDLEX_QDRANT_API_KEY` | 留空（集群内网无鉴权） |
-| `FDLEX_RUSTFS_ENDPOINT` | http://100.64.0.11:9000 |
+| `FDLEX_RUSTFS_ENDPOINT` | http://<object-store>:9000 |
 | `FDLEX_RUSTFS_BUCKET` | wenshu |
 | `FDLEX_RUSTFS_ACCESS_KEY` / `FDLEX_RUSTFS_SECRET_KEY` | RustFS 只读凭据 |
 | `FDLEX_EMBED_BACKEND` | api |
@@ -34,7 +34,7 @@
 
 ## 上线步骤
 
-1. push main → GHA 出 `sha-<7>` tag；relay 回灌 ccr（cheap-3 `/var/log/tcr-relay.log` 确认）。
+1. push main → GHA 出 `sha-<7>` tag；relay 回灌 ccr（relay 节点 `/var/log/tcr-relay.log` 确认）。
 2. 回填 `deploy/k8s/fd-legal-search-mcp.yaml` 的镜像 tag，提交。
 3. 集群建 Secret（键名表逐键一致）+ argocd ns 建 repo 凭据 secret（`repo-fd-legal-search-mcp`，url/username/password/type 四键 + label `argocd.argoproj.io/secret.type=repository`）。
 4. `kubectl --context cheap -n argocd apply -f deploy/argocd/application.yaml` → 观察 fd-prod 滚起。
