@@ -538,3 +538,40 @@ async def test_law_read_offset_past_end_is_named(wired):
         with pytest.raises(ToolError) as ei:
             await client.call_tool("law_read", {"law_id": 69695, "offset": 99})
     assert "99" in str(ei.value)
+
+
+async def test_law_read_law_without_chunks_is_marked_unavailable(wired):
+    """目录有该法、条级 chunk 库为空时必须可判别为「无正文」，不是成功空壳。
+
+    旧实现返回无标记的 {chunks: [], count: 0}，技能会读成「该法没有内容」。
+    """
+    server, _, _ = wired(laws_rows=[_law_row()], chunks_by_law={})
+    async with Client(server) as client:
+        res = await client.call_tool("law_read", {"law_id": 69695})
+    data = res.data
+    assert data["content_available"] is False
+    assert data["note"]
+    assert data["law"]["title"] == "中华人民共和国民法典"
+    assert data["count"] == 0
+    assert data["chunks"] == []
+    assert data["total_chunks"] == 0
+    assert data["truncated"] is False
+
+
+async def test_law_read_no_body_offset_is_no_body_not_out_of_range(wired):
+    """total == 0 时任何 offset 都走「无正文」，不报成 offset 越界。"""
+    server, _, _ = wired(laws_rows=[_law_row()], chunks_by_law={})
+    async with Client(server) as client:
+        res = await client.call_tool("law_read", {"law_id": 69695, "offset": 5})
+    assert res.data["content_available"] is False
+    assert res.data["count"] == 0
+
+
+async def test_law_read_and_reference_agree_on_missing_body(wired):
+    """同一 law_id 上 law_read 与 law_reference 对「无正文」结论一致，不得一错一空壳。"""
+    server, _, _ = wired(laws_rows=[_law_row()], chunks_by_law={})
+    async with Client(server) as client:
+        read = await client.call_tool("law_read", {"law_id": 69695})
+        assert read.data["content_available"] is False
+        with pytest.raises(ToolError):
+            await client.call_tool("law_reference", {"citation": "《民法典》第一条"})

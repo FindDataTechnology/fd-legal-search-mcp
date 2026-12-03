@@ -351,6 +351,9 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         条文按窗口返回：单次最多 ``limit`` 条（默认 200，上限 500），从
         ``offset`` 起算。整部法规一次全量回传会让大法典独占调用方上下文；
         ``total_chunks`` 与 ``next_offset`` 给出续读位置，分段拼接即全文。
+
+        若该法规在目录中但条级 chunk 库无正文，返回 ``content_available=false``
+        与 ``note``（``chunks`` 为空）；调用方须据此区分「无正文」与「有正文但零条」。
         """
         pool = get_pool(_LAW_DB_ENV, settings.law_database_url)
         row = fetch_one(pool, _LAW_BY_ID_SQL, {"law_id": law_id})
@@ -382,6 +385,15 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             "count": len(chunks),
             "provenance": law["provenance"],
         }
+        if total == 0:
+            # 法规在目录中、条级 chunk 库无正文。无标记的空壳会被技能读成
+            # 「该法没有相关内容」，故与 legal_docs_read/wenshu_read 同形，
+            # 显式标注 content_available=false（law_reference 对同状态抛 NotFound）。
+            out["content_available"] = False
+            out["note"] = (
+                f"该法规《{law.get('title')}》(law_id={law_id})在法规目录中，"
+                "但条级 chunk 库无正文；这不代表该法没有相关内容。"
+            )
         # 统一的续读约定（limits.py）：total 始终给出，不只在上限时给——
         # 调用方要靠它判断"还有没有下一页"，而短页在恰好整除时也会出现。
         out.update(limits.truncation_fields(
