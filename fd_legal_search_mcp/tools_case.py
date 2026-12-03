@@ -353,7 +353,11 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             # 可选过滤先解析为 ref_key（字典里没有 = 该值不存在，如实空结果）。
             params: dict[str, Any] = {
                 "pattern": f"%{esc}%",
+                "exact": esc,
+                "prefix": f"{esc}%",
                 "cap": _CANDIDATE_CAP,
+                "head_cap": _HEAD_CAP,
+                "prefix_cap": _PREFIX_CAP,
             }
             filter_sql = ""
             dtype = (doc_type or "").strip() or None
@@ -393,8 +397,8 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             # + Python rank 重排」——3700 万行 contains 命中远超窗口时，exact/prefix 行
             # 根本进不了无序截断窗（金集首证：『买卖合同纠纷』exact 段 48 行全被吞）。
             # 现形态：exact 段（ILIKE 无通配，trgm 可用）+ prefix 段各取小窗，与 contains
-            # 段（旧路径，最坏成本不变）合并后 Python 重排。filter_sql（省/年份）只属于
-            # contains 段——分窗段保持纯标题语义，过滤由最终排序裁剪。
+            # 段（旧路径，最坏成本不变）合并后 Python 重排。三段都拼同一 filter_sql——
+            # 排序只决定顺序不删行，省/年份/类型的裁剪必须落在每段 SQL 内。
             rows: list[dict[str, Any]] = []
             sampled = False
             total_candidates = 0
@@ -403,8 +407,9 @@ def register(mcp: FastMCP, settings: Settings) -> None:
                     pool,
                     'SELECT j."doc_id" AS doc_id, j."标题" AS 标题\n'
                     "FROM judgments j\n"
-                    'WHERE j."标题" ILIKE %s LIMIT %s',
-                    (q, _HEAD_CAP),
+                    'WHERE j."标题" ILIKE %(exact)s\n' + filter_sql +
+                    "LIMIT %(head_cap)s",
+                    params,
                 )
             except Exception:
                 head = []
@@ -413,8 +418,9 @@ def register(mcp: FastMCP, settings: Settings) -> None:
                     pool,
                     'SELECT j."doc_id" AS doc_id, j."标题" AS 标题\n'
                     "FROM judgments j\n"
-                    'WHERE j."标题" ILIKE %s LIMIT %s',
-                    (q + "%", _PREFIX_CAP),
+                    'WHERE j."标题" ILIKE %(prefix)s\n' + filter_sql +
+                    "LIMIT %(prefix_cap)s",
+                    params,
                 )
             except Exception:
                 pref = []
@@ -430,7 +436,9 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             tail_rows = [r for r in tail_rows if r["doc_id"] not in seen_ids]
             sampled = len(tail_rows) >= _CANDIDATE_CAP
             total_candidates = len(head) + len(pref) + len(tail_rows)
-            rows = sorted(head + pref + tail_rows,
+            # exact 命中必然也在 prefix 窗口内，按 doc_id 去重后再排序。
+            merged = {r["doc_id"]: r for r in head + pref + tail_rows}
+            rows = sorted(merged.values(),
                           key=lambda r: (rank(r.get("标题"), needle),
                                          r.get("标题") or ""))[:limit]
             if not rows:

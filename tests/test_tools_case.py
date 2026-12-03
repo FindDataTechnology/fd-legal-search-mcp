@@ -42,7 +42,20 @@ def _install_search(monkeypatch, candidates, details=None, ref_rows=None,
         captured["candidate_params"] = dict(params)
         if candidate_sql is not None:
             assert candidate_sql in sql, sql
-        return list(candidates)
+        if not isinstance(params, dict):  # 旧形态（positional）作废路径
+            return list(candidates)
+        # 按 SQL 实际承载的分窗语义裁决候选（旧实现三元组共用一批候选，
+        # 且 positional 参数令本 fake 抛错被吞，head/prefix 实际恒为空）。
+        if "ILIKE %(exact)s" in sql:
+            sel = [c for c in candidates if c["标题"] == params["exact"]]
+            return sel[:params["head_cap"]]
+        if "ILIKE %(prefix)s" in sql:
+            head = params["prefix"][:-1]
+            sel = [c for c in candidates if c["标题"].startswith(head)]
+            return sel[:params["prefix_cap"]]
+        needle = params["pattern"].strip("%")
+        sel = [c for c in candidates if needle in c["标题"]]
+        return sel[:params["cap"]]
 
     def fake_fetch_all(pool, sql, params=()):
         captured["fetch_all"].append({"sql": sql, "params": params})
@@ -203,7 +216,7 @@ async def test_search_candidate_cap_sets_note(monkeypatch):
     _install_search(monkeypatch, candidates, [])
     async with Client(create_server()) as client:
         result = await client.call_tool("wenshu_search",
-                                        {"title_query": "民间借贷", "limit": 5})
+                                        {"title_query": "借贷", "limit": 5})
     assert result.data["truncated"] is True
     assert str(tools_case._CANDIDATE_CAP) in result.data["note"]
 
@@ -230,6 +243,67 @@ async def test_search_dict_filter_miss_returns_empty_without_candidates(monkeypa
             "wenshu_search", {"title_query": "民间借贷", "doc_type": "不存在的文书类型"})
     assert result.data["count"] == 0
     assert len(captured["fetch_all"]) == 1  # 只查了 dict_texts
+
+
+async def test_search_applies_filters_to_every_segment(monkeypatch):
+    """省/年份/类型过滤 MUST 同时裁剪 exact/prefix 段。
+
+    旧实现只给 contains 段拼 filter_sql，省外/旧年的精确标题行被直接并入结果。
+    这里的 fake 按 SQL 里实际携带的过滤片段裁决候选（模拟 DB 语义）。
+    """
+    q = "民间借贷纠纷"
+    scope = {  # doc_id -> (省, 判决年份)
+        "in-exact": ("北京", 2024),
+        "out-exact": ("广东", 2023),
+        "in-prefix": ("北京", 2024),
+        "out-prefix": ("广东", 2023),
+        "in-contains": ("北京", 2024),
+    }
+    titles = {
+        "in-exact": q,
+        "out-exact": q,
+        "in-prefix": f"{q}一审民事判决书",
+        "out-prefix": f"{q}二审民事判决书",
+        "in-contains": f"关于{q}的判决",
+    }
+    captured: list = []
+
+    def fake_candidates(pool, sql, params):
+        captured.append(sql)
+        if "ILIKE %(exact)s" in sql:
+            ids = [i for i, t in titles.items() if t == q]
+        elif "ILIKE %(prefix)s" in sql:
+            ids = [i for i, t in titles.items() if t.startswith(q)]
+        else:
+            ids = [i for i, t in titles.items() if q in t]
+        if "省引用" in sql:
+            ids = [i for i in ids if scope[i][0] == "北京"]
+        if "判决年份" in sql:
+            ids = [i for i in ids if scope[i][1] == 2024]
+        return [{"doc_id": i, "标题": titles[i]} for i in ids]
+
+    def fake_fetch_all(pool, sql, params=()):
+        if "FROM dict_texts" in sql:
+            return [{"ref_key": 1}]
+        return [_detail_row(i, titles[i]) for i in titles]
+
+    monkeypatch.setattr(tools_case, "get_pool", lambda env, url: object())
+    monkeypatch.setattr(tools_case, "_fetch_candidates", fake_candidates)
+    monkeypatch.setattr(tools_case, "fetch_all", fake_fetch_all)
+
+    async with Client(create_server()) as client:
+        result = await client.call_tool("wenshu_search", {
+            "title_query": q, "province": "北京", "doc_type": "判决书",
+            "start_year": 2024, "end_year": 2024, "limit": 50,
+        })
+
+    assert sorted(r["doc_id"] for r in result.data["results"]) == [
+        "in-contains", "in-exact", "in-prefix"]
+    # 三段候选查询逐字携带同一组过滤（四个维度都在每段 SQL 里）
+    assert len(captured) == 3
+    for sql in captured:
+        assert "文书类型引用" in sql and "省引用" in sql
+        assert '"判决年份" >=' in sql and '"判决年份" <=' in sql
 
 
 async def test_search_upstream_failure_is_honest(monkeypatch):
