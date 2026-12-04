@@ -142,6 +142,33 @@ async def test_read_returns_body_when_available(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_search_exposes_closed_lifecycle_status(monkeypatch):
+    rows = [
+        _row(id=1, status="失效"),
+        _row(id=2, status="repealed"),
+        _row(id=3, status=None),
+        _row(id=4, status="现行有效"),
+    ]
+    _wire(monkeypatch, rows)
+    out = await _call("legal_docs_search", title_query="安全生产法")
+    by_id = {r["id"]: r["lifecycle_status"] for r in out["results"]}
+    # A repeal label must never be flattened back to "effective".
+    assert by_id == {1: "repealed", 2: "repealed", 3: "unknown", 4: "effective"}
+
+
+@pytest.mark.asyncio
+async def test_read_reports_lifecycle_and_repeal_date(monkeypatch):
+    _wire(monkeypatch, [{
+        **_row(status="已废止"), "source_url": "https://example.gov.cn/a",
+        "metadata": {"repealed_at": "2020-12-31"},
+        "content_available": False, "content": None,
+    }])
+    out = await _call("legal_docs_read", doc_id=501)
+    assert out["lifecycle_status"] == "repealed"
+    assert out["metadata"]["repealed_at"] == "2020-12-31"
+
+
+@pytest.mark.asyncio
 async def test_read_omits_content_key_when_body_missing(monkeypatch):
     _wire(monkeypatch, [{
         **_row(), "source_url": None, "metadata": {},
