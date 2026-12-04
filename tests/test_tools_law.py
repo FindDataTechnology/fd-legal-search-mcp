@@ -563,7 +563,7 @@ async def test_reference_law_without_chunks_is_not_found(wired):
 
 async def test_reference_suffix_article(wired):
     chunks = _mini_chunks()
-    chunks[1]["chunk_text"] = chunks[1]["chunk_text"].rstrip("\n") + "第十七条之一　已满七十五周岁的人故意犯罪的，可以从轻或者减轻处罚。\n"
+    chunks[1]["chunk_text"] = chunks[1]["chunk_text"].rstrip("\n") + "\n第十七条之一　已满七十五周岁的人故意犯罪的，可以从轻或者减轻处罚。\n"
     server, _, _ = wired(laws_rows=[_law_row()], chunks_by_law={69695: chunks})
     async with Client(server) as client:
         res = await client.call_tool("law_reference", {"citation": "《民法典》第十七条之一"})
@@ -667,3 +667,59 @@ async def test_law_read_and_reference_agree_on_missing_body(wired):
         assert read.data["content_available"] is False
         with pytest.raises(ToolError):
             await client.call_tool("law_reference", {"citation": "《民法典》第一条"})
+
+
+# ---------------------------------------------------------------- 条头 vs 行内引用
+
+async def test_reference_ignores_inline_cross_reference(wired):
+    """正文里「依照本法第X条」出现在真正条头之前时，MUST 从条头起，不是从句中引用起。"""
+    chunks = _mini_chunks()
+    chunks[0]["chunk_text"] += "第六条规定，处理时依照本法第一百四十三条执行。\n"
+    server, _, _ = wired(laws_rows=[_law_row()], chunks_by_law={69695: chunks})
+    async with Client(server) as client:
+        res = await client.call_tool("law_reference", {"citation": "《民法典》第一百四十三条"})
+    excerpt = res.data["article"]["excerpt"]
+    assert excerpt.startswith("第一百四十三条　具备下列条件")
+    assert "依照本法第一百四十三条" not in excerpt
+
+
+async def test_reference_recognizes_indented_article_heading(wired):
+    """条头前有前导空白（行首缩进）仍应识别，且 display 不含空白。"""
+    chunks = _mini_chunks()
+    chunks[2]["chunk_text"] = chunks[2]["chunk_text"].replace(
+        "第一百四十四条", "　第一百四十四条"
+    )
+    server, _, _ = wired(laws_rows=[_law_row()], chunks_by_law={69695: chunks})
+    async with Client(server) as client:
+        res = await client.call_tool("law_reference", {"citation": "《民法典》第一百四十四条"})
+    assert res.data["article"]["display"] == "第一百四十四条"
+    assert res.data["article"]["excerpt"].startswith("第一百四十四条")
+
+
+async def test_reference_all_repealed_is_not_found(wired):
+    """候选法规全部废止/失效时 MUST 如实 not_found，不返回失效版本。"""
+    server, _, _ = wired(
+        laws_rows=[_law_row(status="废止")],
+        chunks_by_law={69695: _mini_chunks()},
+    )
+    async with Client(server) as client:
+        with pytest.raises(ToolError) as excinfo:
+            await client.call_tool("law_reference", {"citation": "《民法典》第一条"})
+    assert "not_found" in str(excinfo.value)
+
+
+async def test_reference_same_name_multiple_versions_is_ambiguous(wired):
+    """同名不同版本的法规 MUST not_found 并给候选，不静默择优到某一版。"""
+    server, _, _ = wired(
+        laws_rows=[
+            _law_row(id=1, publish="2020-05-28 00:00:00"),
+            _law_row(id=2, publish="2021-01-01 00:00:00"),
+        ],
+        chunks_by_law={69695: _mini_chunks()},
+    )
+    async with Client(server) as client:
+        with pytest.raises(ToolError) as excinfo:
+            await client.call_tool("law_reference", {"citation": "《中华人民共和国民法典》第一条"})
+    message = str(excinfo.value)
+    assert "ambiguous" in message
+    assert "id=1" in message and "id=2" in message

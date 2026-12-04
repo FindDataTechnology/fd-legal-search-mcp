@@ -77,6 +77,11 @@ _CN_NUMERAL_RUN = "零一二两三四五六七八九十百千万"
 _ARTICLE_RE = re.compile(
     r"第([0-9０-９" + _CN_NUMERAL_RUN + r"]+)条(?:之([0-9０-９" + _CN_NUMERAL_RUN + r"]+))?"
 )
+# 条头只认行首/段首（允许前导空白）；正文里「依照本法第X条」这类交叉引用
+# 不在行首，MUST NOT 被当成条头，否则条级定位会从句中截断。
+_ARTICLE_HEAD_RE = re.compile(
+    r"(?m)^[ \t　]*(第([0-9０-９" + _CN_NUMERAL_RUN + r"]+)条(?:之([0-9０-９" + _CN_NUMERAL_RUN + r"]+))?)"
+)
 _BOOK_TITLE_RE = re.compile(r"《(.+?)》")
 
 
@@ -172,7 +177,7 @@ def _dedupe_authoritative(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _resolve_law(pool: Any, title: str) -> dict[str, Any]:
     """标题 -> laws 唯一权威行：exact > 全称(中华人民共和国+简称) > 前缀 > contains，
-    同级按权威性择优。找不到抛 NotFound（含可读原因），绝不猜。"""
+    同级按权威性择优。已废止/失效版本排除；同名多版本歧义时如实 not_found。"""
     esc = escape_like(title)
     rows = fetch_all(
         pool,
@@ -183,6 +188,11 @@ def _resolve_law(pool: Any, title: str) -> dict[str, Any]:
     if not rows:
         raise NotFound(
             f"not_found：法规目录中找不到标题含「{title}」的法规（law_db.laws 未命中，不猜测）"
+        )
+    alive = [r for r in rows if _lifecycle_status(r.get("status")) != "repealed"]
+    if not alive:
+        raise NotFound(
+            f"not_found：标题含「{title}」的法规均已废止/失效，不返回失效版本，不猜测"
         )
     needle = title.lower()
     full = f"中华人民共和国{needle}"
@@ -199,7 +209,19 @@ def _resolve_law(pool: Any, title: str) -> dict[str, Any]:
             rank = 3
         return (rank, *_authority_key(row))
 
-    return min(rows, key=_ref_rank)
+    best = min(alive, key=_ref_rank)
+    best_title = (best.get("title") or "").strip().lower()
+    same_name = [r for r in alive if (r.get("title") or "").strip().lower() == best_title]
+    versions = {(r.get("publish") or "") for r in same_name}
+    if len(versions) > 1:
+        candidates = "; ".join(
+            f"{r.get('title')}(id={r.get('id')}, publish={r.get('publish')})" for r in same_name
+        )
+        raise NotFound(
+            f"ambiguous：标题「{title}」命中同名多版本（{candidates}），"
+            "请指定文号或版本，不静默择优"
+        )
+    return best
 
 
 # ---------------------------------------------------------------- 结果装配与溯源
@@ -558,18 +580,18 @@ def register(mcp: FastMCP, settings: Settings) -> None:
 # ---------------------------------------------------------------- 条级定位（chunk 连续拼接后精确匹配）
 
 def _article_matches(text: str):
-    """yield (start, end, no, suffix_no)；suffix_no 为「之N」的 N（无则 None）。"""
-    for m in _ARTICLE_RE.finditer(text):
-        yield m.start(), m.end(), _num_to_int(m.group(1)), (
-            _num_to_int(m.group(2)) if m.group(2) else None
+    """yield (start, end, no, suffix_no)；只匹配行首/段首的条头。"""
+    for m in _ARTICLE_HEAD_RE.finditer(text):
+        yield m.start(1), m.end(1), _num_to_int(m.group(2)), (
+            _num_to_int(m.group(3)) if m.group(3) else None
         )
 
 
 def _find_article(text: str, art_no: int, suffix_no: int | None) -> tuple[int, int] | None:
-    """全文中第一个条号严格等于目标（含「之N」完全匹配）的出现。
+    """全文中第一个条号严格等于目标（含「之N」完全匹配）的条头。
 
-    依中文法条"引用皆向后"的行文惯例，首个出现即条头；
-    目录不列条号，故不与目录冲突。
+    只认行首/段首的条头；正文里的交叉引用（「依照本法第X条」）不算。
+    依中文法条"引用皆向后"的行文惯例，首个条头即目标。
     """
     for start, end, no, suffix in _article_matches(text):
         if no == art_no and suffix == suffix_no:
