@@ -70,6 +70,27 @@ _NO_BODY_NOTE = (
 _SOURCE_TABLE = "law_db.legal_documents"
 
 
+def _lifecycle_status(raw: Any) -> str:
+    """Normalise the stored status column to the closed lifecycle vocabulary.
+
+    Newly crawled rows already hold effective/repealed/pending/unknown; older
+    rows still carry source text, so translate it here rather than asserting
+    an unrecognised value is effective.
+    """
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        return "unknown"
+    if text in ("effective", "repealed", "pending", "unknown"):
+        return text
+    if any(k in text for k in ("废止", "失效", "撤销", "停止执行", "停止适用", "不再适用")):
+        return "repealed"
+    if any(k in text for k in ("尚未生效", "待生效", "未生效", "未施行")):
+        return "pending"
+    if any(k in text for k in ("有效", "现行", "施行", "生效")):
+        return "effective"
+    return "unknown"
+
+
 def _strip_object_keys(metadata: Any) -> Any:
     """去掉爬虫内部的 object_keys 条目。"""
     if isinstance(metadata, dict):
@@ -107,7 +128,10 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         `doc_type` is an equality filter. At most 200 rows.
 
         Document bodies are never returned here; `has_content` says whether
-        `legal_docs_read` can serve one. Every hit carries provenance
+        `legal_docs_read` can serve one. `lifecycle_status` is a closed
+        vocabulary (effective/repealed/pending/unknown); `unknown` means the
+        source published no validity and must not be read as effective.
+        Every hit carries provenance
         (source=law_db.legal_documents, stable_id=doc_id, as_of=入库时间).
         """
         q = (title_query or "").strip()
@@ -152,6 +176,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         hits = []
         for row in rows[:limit]:
             item = {k: row.get(k) for k in _SEARCH_FIELDS}
+            item["lifecycle_status"] = _lifecycle_status(row.get("status"))
             item["has_content"] = bool(row.get("has_content"))
             item["source_label_zh"] = _SOURCE_LABELS_ZH.get(row.get("source") or "")
             item["brand"] = _BRAND
@@ -204,6 +229,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
                 f"not_found：legal_documents 中不存在 doc_id={doc_id}")
         row = rows[0]
         out: dict[str, Any] = {k: row.get(k) for k in _READ_FIELDS}
+        out["lifecycle_status"] = _lifecycle_status(row.get("status"))
         out["source_label_zh"] = _SOURCE_LABELS_ZH.get(row.get("source") or "")
         out["metadata"] = _strip_object_keys(out.get("metadata"))
         out["content_available"] = bool(row.get("content_available"))
