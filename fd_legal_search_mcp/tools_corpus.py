@@ -18,9 +18,9 @@ from fastmcp import FastMCP
 
 from .config import Settings
 from .db import fetch_all, get_pool
-from .errors import NotFound
+from .errors import NotFound, Validation
 from .provenance import Provenance, ensure_provenance, with_provenance
-from .textmatch import escape_like, rank
+from .textmatch import escape_like
 from .annotations import annotations_for
 from .error_mapping import map_errors
 from . import limits
@@ -40,6 +40,18 @@ _SOURCES: tuple[str, ...] = (
     "mfa-treaty-library",
     "party-regulation-library",
     "rmfyalk-case-library",
+)
+
+#: legal_documents.doc_type 的封闭词表。真库 `SELECT DISTINCT doc_type`（2026-12-04）
+#: 只有这 7 个值；传自然中文（如「行政法规」）因此被明确拒绝而非静默返回空集。
+_DOC_TYPES: tuple[str, ...] = (
+    "reference-case",
+    "rule",
+    "treaty",
+    "supervisory-regulation",
+    "guiding-case",
+    "case",
+    "party-regulation",
 )
 
 _SOURCE_LABELS_ZH: dict[str, str] = {
@@ -119,13 +131,18 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         source: str | None = None,
         doc_type: str | None = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """Search legal-document titles across the five corpora (47,256 篇).
 
-        Ranked exact > prefix > contains, case-insensitive. `source` is a closed
-        vocabulary of the five corpus codes — an unknown value is rejected with
+        Ranked exact > prefix > contains in SQL before the window is applied,
+        so exact/prefix hits are never lost to the limit. `limit` caps one page
+        (max 200); pass `offset` to read further and use `next_offset` while
+        `truncated` is true.
+
+        `source` and `doc_type` are closed vocabularies of the five corpus codes
+        and the seven document types — an unknown value is rejected with
         `invalid_filter` plus the valid list, never silently matched to nothing.
-        `doc_type` is an equality filter. At most 200 rows.
 
         Document bodies are never returned here; `has_content` says whether
         `legal_docs_read` can serve one. `lifecycle_status` is a closed
@@ -145,9 +162,26 @@ def register(mcp: FastMCP, settings: Settings) -> None:
                 "valid_sources": list(_SOURCES),
                 "brand": _BRAND,
             }
+        dtype = (doc_type or "").strip().lower() or None
+        if dtype is not None and dtype not in _DOC_TYPES:
+            return {
+                "status": "invalid_filter",
+                "field": "doc_type",
+                "valid_doc_types": list(_DOC_TYPES),
+                "brand": _BRAND,
+            }
+        off = int(offset)
+        if off < 0:
+            raise Validation(f"validation：offset 不能为负数（实得 {off}）")
         limit = min(max(int(limit), 1), _MAX_LIMIT)
         esc = escape_like(q)
-        params: list[Any] = [f"%{esc}%"]
+        params: dict[str, Any] = {
+            "exact": esc,
+            "prefix": f"{esc}%",
+            "pattern": f"%{esc}%",
+            "lim": limit + 1,
+            "off": off,
+        }
         sql = (
             "SELECT id, title, source, doc_type, status, authority, language,\n"
             "       published_at::date::text AS published_at,\n"
@@ -155,23 +189,24 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             "       (content IS NOT NULL) AS has_content,\n"
             "       loaded_at\n"
             "FROM legal_documents\n"
-            "WHERE title ILIKE %s\n"
+            "WHERE title ILIKE %(pattern)s\n"
         )
         if src is not None:
-            params.append(src)
-            sql += "  AND source = %s\n"
-        dtype = (doc_type or "").strip() or None
+            params["src"] = src
+            sql += "  AND source = %(src)s\n"
         if dtype is not None:
-            params.append(dtype)
-            sql += "  AND doc_type = %s\n"
-        params.append(limit + 1)
-        sql += "ORDER BY title\nLIMIT %s"
+            params["doc_type"] = dtype
+            sql += "  AND doc_type = %(doc_type)s\n"
+        sql += (
+            "ORDER BY CASE WHEN title ILIKE %(exact)s THEN 0\n"
+            "              WHEN title ILIKE %(prefix)s THEN 1\n"
+            "              ELSE 2 END, title, id\n"
+            "LIMIT %(lim)s OFFSET %(off)s"
+        )
 
         pool = get_pool(_LAW_DB_ENV, settings.law_database_url)
-        rows = fetch_all(pool, sql, tuple(params))
+        rows = fetch_all(pool, sql, params)
 
-        needle = q.lower()
-        rows.sort(key=lambda r: (rank(r.get("title"), needle), r.get("title") or ""))
         truncated = len(rows) > limit
         hits = []
         for row in rows[:limit]:
@@ -181,12 +216,15 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             item["source_label_zh"] = _SOURCE_LABELS_ZH.get(row.get("source") or "")
             item["brand"] = _BRAND
             hits.append(with_provenance(item, _provenance(row)))
-        return {
+        out = {
             "results": ensure_provenance(hits),
             "count": len(hits),
             "truncated": truncated,
             "brand": _BRAND,
         }
+        if truncated:
+            out["next_offset"] = off + len(hits)
+        return out
 
     @mcp.tool(annotations=annotations_for("legal_docs_read"))
     @map_errors

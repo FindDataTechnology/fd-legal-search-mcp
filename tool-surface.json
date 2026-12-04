@@ -90,7 +90,8 @@
         "top": [
           "count",
           "results",
-          "truncated"
+          "truncated",
+          "next_offset"
         ],
         "item_keys": [
           "id",
@@ -209,6 +210,7 @@
           "count",
           "results",
           "truncated",
+          "next_offset",
           "brand"
         ],
         "item_keys": [
@@ -249,7 +251,7 @@
         "law_db.laws（法规目录 32,296 部）",
         "Qdrant law_chunks_v2（364,801 点，1024 维语义索引）"
       ],
-      "notes": "对外口径：法条效力状态以 fd-find-data-business-mcp 的 law_search/law_read 返回的 status 为准；本组语义检索 payload 中的 law_status 为快照字段，不作为权威效力判定。"
+      "notes": "标题检索按 exact>prefix>contains 在 SQL 内排序后再取窗口（精确/前缀命中不会被 limit 截掉）；limit 为单页上限 200，truncated=true 时用 next_offset 续读。category 为封闭词表（真库 12 个真实类别，地方法规 归一为 地方性法规），未知值返回 invalid_filter + valid_categories。对外口径：法条效力状态以 fd-find-data-business-mcp 的 law_search/law_read 返回的 status 为准；本组语义检索 payload 中的 law_status 为快照字段，不作为权威效力判定。"
     },
     {
       "group": "case",
@@ -285,7 +287,7 @@
       "data_sources": [
         "law_db.legal_documents（47,256 篇五源语料）"
       ],
-      "notes": "已接线（2026-10-19，finance-legal-trust-gates §5）。与 business-mcp 同名工具语义等价：exact>prefix>contains 排序、五源封闭词表（非法值返回 invalid_filter + valid_sources）、正文未抓取时 content 键缺席并附 note。额外契约：每条结果带 provenance 三件套。实况核验：安全生产法/民法典/监察法 三查询计数与 SQL 基线逐一相同（1/1/8），source 过滤生效，read 命中 18885 返回正文、未知 id 返回 not_found。",
+      "notes": "已接线（2026-10-19，finance-legal-trust-gates §5）。与 business-mcp 同名工具语义等价：exact>prefix>contains 排序（SQL 内排序后再取窗口，limit 为单页上限 200，truncated=true 时用 next_offset 续读）、source 与 doc_type 封闭词表（非法值返回 invalid_filter + valid_sources/valid_doc_types，doc_type 真库仅 7 值）、正文未抓取时 content 键缺席并附 note。额外契约：每条结果带 provenance 三件套。实况核验：安全生产法/民法典/监察法 三查询计数与 SQL 基线逐一相同（1/1/8），source 过滤生效，read 命中 18885 返回正文、未知 id 返回 not_found。",
       "promote_when": "已达成（2026-10-19）：task 7.1 接线完成 + 与 business-mcp 等价对账通过 + 本组改判 commercial"
     }
   ],

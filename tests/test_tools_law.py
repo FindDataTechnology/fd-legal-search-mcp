@@ -143,7 +143,18 @@ def wired(monkeypatch):
 
         def route(sql: str, params: dict[str, Any]):
             if "DISTINCT ON (tkey)" in sql:  # law_search
-                return list(search_rows or [])
+                rows = list(search_rows or [])
+                exact = str(params["exact"]).lower()
+                prefix = str(params["prefix"]).rstrip("%").lower()
+
+                def key(r):
+                    title = (r.get("title") or "").lower()
+                    return (0 if title == exact else 1 if title.startswith(prefix) else 2, title)
+
+                rows.sort(key=key)
+                off = int(params.get("off") or 0)
+                lim = int(params.get("lim") or len(rows) or 1)
+                return rows[off:off + lim]
             if "FROM laws WHERE id" in sql:  # law_read
                 return [r for r in laws_rows if r["id"] == params["law_id"]]
             if "title ILIKE" in sql:  # _resolve_law
@@ -282,14 +293,60 @@ async def test_law_search_batch_category_filter_matches_nothing_and_synonym_expa
             batch = await client.call_tool(
                 "law_search", {"title_query": "x", "category": "新法速递"}
             )
-            assert batch.data == {"results": [], "count": 0, "truncated": False}
+            assert batch.data["status"] == "invalid_filter"
+            assert batch.data["field"] == "category"
+            assert "规章" in batch.data["valid_categories"]
             await client.call_tool("law_search", {"title_query": "x", "category": "地方法规"})
     finally:
         tl_mod.fetch_all = original
     assert set(captured["categories"]) == {"地方法规", "地方性法规"}
 
 
-async def test_law_search_truncates_after_dedupe(wired):
+async def test_law_search_rejects_unknown_category(wired):
+    server, _, _ = wired(search_rows=[_law_row(category="规章")])
+    async with Client(server) as client:
+        res = await client.call_tool(
+            "law_search", {"title_query": "条例", "category": "部门规章"}
+        )
+    data = res.data
+    assert data["status"] == "invalid_filter"
+    assert data["field"] == "category"
+    assert "规章" in data["valid_categories"]
+    assert "部门规章" not in data["valid_categories"]
+
+
+async def test_law_search_accepts_real_category(wired):
+    server, _, _ = wired(search_rows=[_law_row(category="规章")])
+    async with Client(server) as client:
+        res = await client.call_tool("law_search", {"title_query": "条例", "category": "规章"})
+    assert res.data["count"] == 1
+
+
+async def test_law_search_offset_pages_are_disjoint(wired):
+    rows = [_law_row(id=i, title=f"测试条例{i:02d}") for i in range(5)]
+    server, _, _ = wired(search_rows=rows)
+    async with Client(server) as client:
+        first = (await client.call_tool(
+            "law_search", {"title_query": "测试条例", "limit": 2})).data
+        second = (await client.call_tool(
+            "law_search",
+            {"title_query": "测试条例", "limit": 2, "offset": first["next_offset"]})).data
+    ids1 = [r["id"] for r in first["results"]]
+    ids2 = [r["id"] for r in second["results"]]
+    assert first["next_offset"] == 2
+    assert not set(ids1) & set(ids2)
+    assert set(ids1) | set(ids2) == {0, 1, 2, 3}
+
+
+async def test_law_search_negative_offset_is_invalid_input(wired):
+    server, _, _ = wired()
+    async with Client(server) as client:
+        with pytest.raises(ToolError) as exc:
+            await client.call_tool("law_search", {"title_query": "条例", "offset": -1})
+    assert "offset" in str(exc.value)
+
+
+
     rows = [_law_row(id=i, title=f"测试法规{i:02d}") for i in range(8)]
     server, _, _ = wired(search_rows=rows)
     async with Client(server) as client:
@@ -319,7 +376,7 @@ async def test_law_search_signatures_match_business_mcp_surface(wired):
         )
         for name, t in tools.items()
     }
-    assert props["law_search"] == ["category", "limit", "title_query"]
+    assert props["law_search"] == ["category", "limit", "offset", "title_query"]
     # law_read 带两个续读参数：条文按窗口返回，避免大法典一次性独占调用方上下文。
     assert props["law_read"] == ["law_id", "limit", "offset"]
     assert props["law_semantic_search"] == ["query", "top_k"]

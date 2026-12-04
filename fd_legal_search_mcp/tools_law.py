@@ -23,7 +23,7 @@ from .rerank import recall_window, rerank
 from .embedding import get_embedder
 from .errors import NotFound, Validation
 from .provenance import Provenance, ensure_provenance, with_provenance
-from .textmatch import escape_like, rank
+from .textmatch import escape_like
 from .annotations import annotations_for
 from .error_mapping import map_errors
 from . import limits
@@ -52,6 +52,16 @@ _CATEGORY_SYNONYMS = {"地方法规": "地方性法规"}
 _FILTER_EXPANSION: dict[str, set[str]] = {}
 for _syn, _canon in _CATEGORY_SYNONYMS.items():
     _FILTER_EXPANSION.setdefault(_canon, {_canon}).add(_syn)
+
+#: laws.category 的封闭词表：真库 `SELECT DISTINCT category`（2026-12-04）去掉
+#: 爬虫批次标签（重下载/新法速递）后的 12 个真实类别。地方法规 是 地方性法规
+#: 的拼写变体，经 _CATEGORY_SYNONYMS 归一后允许；其余未知值（含「部门规章」
+#: 这类常见误写）明确拒绝，绝不静默返回空集。
+_CANONICAL_CATEGORIES = frozenset({
+    "地方性法规", "规章", "司法解释", "行政法规", "修改、废止的决定", "法律",
+    "法规性决定", "宪法", "有关法律问题和重大问题的决定（部", "规范性文件",
+    "监察法规", "法律解释",
+})
 
 # ---------------------------------------------------------------- 解析原语
 
@@ -257,10 +267,10 @@ _SEARCH_SQL_HEAD = (
 )
 _SEARCH_SQL_TAIL = (
     "  ) cand\n"
-    "  ORDER BY tkey, rank, cclass, sclass, publish DESC NULLS LAST\n"
+    "  ORDER BY tkey, rank, cclass, sclass, publish DESC NULLS LAST, id\n"
     ") best\n"
-    "ORDER BY rank, title\n"
-    "LIMIT %(lim)s"
+    "ORDER BY rank, title, id\n"
+    "LIMIT %(lim)s OFFSET %(off)s"
 )
 
 _LAW_BY_ID_SQL = (
@@ -303,42 +313,60 @@ def register(mcp: FastMCP, settings: Settings) -> None:
 
     @mcp.tool(annotations=annotations_for("law_search"))
     @map_errors
-    def law_search(title_query: str, category: str | None = None, limit: int = 50) -> dict[str, Any]:
+    def law_search(
+        title_query: str,
+        category: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
         """Search FindData law titles, ranked exact > prefix > contains.
 
-        法规库全目录检索（law_db.laws，含别名治理）；category 接受同义拼写。
-        结果逐条携带 provenance（source=law_db.laws, stable_id=law_id）。
+        法规库全目录检索（law_db.laws，含别名治理）；排序在 SQL 内完成后再取窗口，
+        精确/前缀命中不会被 limit 截掉。`limit` 是单页上限（最大 200）；
+        `truncated` 为真时按 `next_offset` 继续读。
+
+        `category` 为封闭词表（真库 12 个真实类别，接受「地方法规」同义拼写）；
+        未知值（含「部门规章」这类误写）返回 `invalid_filter` + `valid_categories`，
+        绝不静默空。结果逐条携带 provenance（source=law_db.laws, stable_id=law_id）。
         与 business-mcp law_search 等价迁移（lex-platform-v1 task 7.1）。
         """
         q = (title_query or "").strip()
         if not q:
             return {"results": [], "count": 0, "truncated": False}
-        limit = min(max(limit, 1), _MAX_LIMIT)
+        off = int(offset)
+        if off < 0:
+            raise Validation(f"validation：offset 不能为负数（实得 {off}）")
+        limit = min(max(int(limit), 1), _MAX_LIMIT)
         esc = escape_like(q)
         params: dict[str, Any] = {
             "pattern": f"%{esc}%",
             "exact": esc,
             "prefix": f"{esc}%",
             "lim": limit + 1,
+            "off": off,
             "batch": sorted(_BATCH_CATEGORIES),
         }
         sql = _SEARCH_SQL_HEAD
         if category:
             canon = _normalize_category(category.strip())
-            if canon in _BATCH_CATEGORIES:
-                # Batch labels are crawler bookkeeping, not a customer category.
-                return {"results": [], "count": 0, "truncated": False}
+            if canon not in _CANONICAL_CATEGORIES:
+                return {
+                    "status": "invalid_filter",
+                    "field": "category",
+                    "valid_categories": sorted(_CANONICAL_CATEGORIES),
+                }
             params["categories"] = sorted(_FILTER_EXPANSION.get(canon, {canon}))
             sql += "    AND category = ANY(%(categories)s)\n"
         sql += _SEARCH_SQL_TAIL
         pool = get_pool(_LAW_DB_ENV, settings.law_database_url)
         rows = _dedupe_authoritative(fetch_all(pool, sql, params))
-        needle = q.lower()
-        rows = sorted(rows, key=lambda r: (rank(r.get("title"), needle), r.get("title") or ""))
         truncated = len(rows) > limit
         results = [_law_item(r) for r in rows[:limit]]
         ensure_provenance(results)
-        return {"results": results, "count": min(len(rows), limit), "truncated": truncated}
+        out = {"results": results, "count": len(results), "truncated": truncated}
+        if truncated:
+            out["next_offset"] = off + len(results)
+        return out
 
     @mcp.tool(annotations=annotations_for("law_read"))
     @map_errors

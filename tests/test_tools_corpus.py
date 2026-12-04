@@ -44,7 +44,7 @@ def _row(**over: Any) -> dict[str, Any]:
         "id": 501,
         "title": "中华人民共和国安全生产法",
         "source": "gov-rules-library",
-        "doc_type": "行政法规",
+        "doc_type": "rule",
         "status": "现行有效",
         "authority": "国务院",
         "language": "zh",
@@ -75,6 +75,38 @@ async def _call(tool: str, **kwargs):
         return (await c.call_tool(tool, kwargs)).structured_content
 
 
+def _wire_sql_window(monkeypatch, rows: list[dict[str, Any]]) -> None:
+    """Emulate the SQL window: filter, rank when the SQL asks for it, LIMIT/OFFSET.
+
+    The plain `_wire` ignores SQL and returns every row, which cannot reproduce a
+    row being lost before the Python re-sort. This one applies the window like
+    PostgreSQL would, so "rank before limit" is actually exercised.
+    """
+    def route(pool, sql, params=()):
+        pattern = params["pattern"] if isinstance(params, dict) else params[0]
+        needle = str(pattern).strip("%").lower()
+        selected = [r for r in rows if needle in (r.get("title") or "").lower()]
+        if "ORDER BY CASE" in sql:
+            exact = str(params["exact"]).lower()
+            prefix = str(params["prefix"]).rstrip("%").lower()
+
+            def key(r):
+                title = (r.get("title") or "").lower()
+                return (0 if title == exact else 1 if title.startswith(prefix) else 2, title)
+        else:
+            def key(r):
+                return (r.get("title") or "").lower()
+        selected.sort(key=key)
+        if isinstance(params, dict):
+            lim, off = int(params["lim"]), int(params.get("off") or 0)
+        else:
+            lim, off = int(params[-1]), 0
+        return selected[off:off + lim]
+
+    monkeypatch.setattr(tc, "get_pool", lambda env, url: object())
+    monkeypatch.setattr(tc, "fetch_all", route)
+
+
 @pytest.mark.asyncio
 async def test_search_ranks_exact_prefix_contains(monkeypatch):
     rows = [
@@ -82,7 +114,7 @@ async def test_search_ranks_exact_prefix_contains(monkeypatch):
         _row(id=2, title="安全生产法"),
         _row(id=3, title="某地安全生产法释义"),
     ]
-    _wire(monkeypatch, rows)
+    _wire_sql_window(monkeypatch, rows)
     out = await _call("legal_docs_search", title_query="安全生产法")
     assert [r["id"] for r in out["results"]] == [2, 1, 3]
     assert out["count"] == 3
@@ -126,7 +158,61 @@ async def test_search_truncates_and_reports(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_read_returns_body_when_available(monkeypatch):
+async def test_search_ranks_before_limit_so_prefix_survives(monkeypatch):
+    # 5 contains rows sort before the prefix row by title, so the old
+    # `ORDER BY title LIMIT` window contained zero prefix hits.
+    rows = [
+        _row(id=100 + i, title=f"一部关于安全生产的规定{i:02d}")
+        for i in range(5)
+    ] + [_row(id=1, title="关于安全生产")]
+    _wire_sql_window(monkeypatch, rows)
+    out = await _call("legal_docs_search", title_query="关于", limit=2)
+    assert [r["id"] for r in out["results"]] == [1, 100]
+    assert out["truncated"] is True
+    assert out["next_offset"] == 2
+
+
+@pytest.mark.asyncio
+async def test_search_offset_pages_are_disjoint_and_cover_all(monkeypatch):
+    rows = [_row(id=i, title=f"关于安全生产{i:02d}") for i in range(5)]
+    _wire_sql_window(monkeypatch, rows)
+    first = await _call("legal_docs_search", title_query="关于", limit=2)
+    second = await _call(
+        "legal_docs_search", title_query="关于", limit=2, offset=first["next_offset"])
+    ids1 = [r["id"] for r in first["results"]]
+    ids2 = [r["id"] for r in second["results"]]
+    assert not set(ids1) & set(ids2)
+    assert set(ids1) | set(ids2) == {0, 1, 2, 3}
+
+
+@pytest.mark.asyncio
+async def test_search_negative_offset_is_invalid_input(monkeypatch):
+    _wire(monkeypatch, [_row()])
+    with pytest.raises(ToolError) as exc:
+        await _call("legal_docs_search", title_query="关于", offset=-1)
+    assert "offset" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_search_rejects_unknown_doc_type(monkeypatch):
+    _wire(monkeypatch, [])
+    out = await _call("legal_docs_search", title_query="条例", doc_type="行政法规")
+    assert out["status"] == "invalid_filter"
+    assert out["field"] == "doc_type"
+    assert out["valid_doc_types"] == [
+        "reference-case", "rule", "treaty", "supervisory-regulation",
+        "guiding-case", "case", "party-regulation",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_search_accepts_real_doc_type_with_case_and_whitespace(monkeypatch):
+    _wire(monkeypatch, [_row(doc_type="rule")])
+    out = await _call("legal_docs_search", title_query="安全生产法", doc_type="  RULE ")
+    assert out["count"] == 1
+
+
+
     _wire(monkeypatch, [{
         **_row(), "source_url": "https://example.gov.cn/a",
         "metadata": {"object_keys": ["x"], "pages": 3},
