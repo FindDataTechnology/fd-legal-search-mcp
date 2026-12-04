@@ -134,7 +134,6 @@ def wired(monkeypatch):
         search_rows: list[dict[str, Any]] | None = None,
         chunks_by_law: dict[int, list[dict[str, Any]]] | None = None,
         qdrant_points: list[SimpleNamespace] | None = None,
-        snapshot: Any = _INGEST_TS,
     ):
         laws_rows = laws_rows or []
         search_rows = search_rows
@@ -170,13 +169,15 @@ def wired(monkeypatch):
                     lim = int(params.get("limit") or len(rows) or 1)
                     rows = sorted(rows, key=lambda r: r["chunk_no"])[off:off + lim]
                 return rows
-            if "chunk_id = ANY" in sql:  # semantic as_of
+            if "chunk_id = ANY" in sql:  # semantic existence/created_at/law_status
                 want = set(params["ids"])
+                status_by_law = {r["id"]: r.get("status") for r in laws_rows}
                 return [
-                    r for rows in chunks_by_law.values() for r in rows if r["chunk_id"] in want
+                    {**r, "law_status": status_by_law.get(r["law_id"])}
+                    for rows in chunks_by_law.values()
+                    for r in rows
+                    if r["chunk_id"] in want
                 ]
-            if "max(created_at)" in sql:  # semantic snapshot
-                return [{"m": snapshot}]
             raise AssertionError(f"假数据源未覆盖的 SQL: {sql[:120]}")
 
         monkeypatch.setattr(tl, "get_pool", lambda env, url: object())
@@ -416,7 +417,7 @@ async def test_semantic_search_returns_scored_chunks_with_provenance(wired):
     chunks = _mini_chunks()
     server, embedder, qdrant = wired(
         chunks_by_law={69695: chunks},
-        qdrant_points=[_qdrant_point("69695", 43, 0.8123), _qdrant_point("69695", 1, 0.7001)],
+        qdrant_points=[_qdrant_point("69695", 0, 0.8123), _qdrant_point("69695", 1, 0.7001)],
     )
     async with Client(server) as client:
         res = await client.call_tool(
@@ -426,14 +427,48 @@ async def test_semantic_search_returns_scored_chunks_with_provenance(wired):
     assert embedder.texts == ["合同解除的条件"]
     assert data["count"] == 2
     top = data["results"][0]
-    assert top["law_id"] == "69695" and top["chunk_no"] == 43
+    assert top["law_id"] == "69695" and top["chunk_no"] == 0
     assert top["score"] == 0.8123
     assert top.get("reranked") is True
     assert top["provenance"]["source"] == "law_db.law_chunks_v2"
-    assert top["provenance"]["stable_id"] == "69695:43"
+    assert top["provenance"]["stable_id"] == "69695:0"
     assert top["provenance"]["as_of"] == _INGEST_TS.date().isoformat()
     assert top["publish"] == "2020-05-28 00:00:00"
     assert qdrant.calls[-1]["limit"] == 8  # rerank 召回扩窗 = top_k×4
+
+
+async def test_semantic_search_drops_ghost_qdrant_points(wired):
+    """Qdrant still has a point that reconcile removed from law_chunks_v2.
+
+    Old implementation returned it with the table's max(created_at) as as_of.
+    A point with no backing row must be dropped, never served as real content.
+    """
+    server, _, _ = wired(
+        chunks_by_law={69695: _mini_chunks()},
+        qdrant_points=[_qdrant_point("69695", 43, 0.9), _qdrant_point("69695", 1, 0.7)],
+    )
+    async with Client(server) as client:
+        res = await client.call_tool(
+            "law_semantic_search", {"query": "合同解除的条件", "top_k": 2}
+        )
+    data = res.data
+    assert data["count"] == 1
+    assert [r["chunk_no"] for r in data["results"]] == [1]
+    assert all(r["provenance"]["stable_id"] != "69695:43" for r in data["results"])
+
+
+async def test_semantic_search_excludes_repealed_laws(wired):
+    """A repealed law's chunks must not surface as ordinary results."""
+    server, _, _ = wired(
+        laws_rows=[_law_row(status="废止")],
+        chunks_by_law={69695: _mini_chunks()},
+        qdrant_points=[_qdrant_point("69695", 1, 0.9)],
+    )
+    async with Client(server) as client:
+        res = await client.call_tool(
+            "law_semantic_search", {"query": "合同解除的条件", "top_k": 2}
+        )
+    assert res.data["count"] == 0
 
 
 async def test_semantic_search_clamps_top_k(wired):

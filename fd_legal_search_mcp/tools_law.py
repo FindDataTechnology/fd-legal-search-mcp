@@ -24,6 +24,7 @@ from .embedding import get_embedder
 from .errors import NotFound, Validation
 from .provenance import Provenance, ensure_provenance, with_provenance
 from .textmatch import escape_like
+from .tools_corpus import _lifecycle_status
 from .annotations import annotations_for
 from .error_mapping import map_errors
 from . import limits
@@ -299,11 +300,11 @@ _COUNT_CHUNKS_OF_LAW_SQL = (
 _DEFAULT_CHUNK_WINDOW = limits.DEFAULT_CHUNK_WINDOW
 _MAX_CHUNK_WINDOW = limits.MAX_CHUNK_WINDOW
 
-_CHUNK_CREATED_AT_SQL = (
-    "SELECT chunk_id, created_at FROM law_chunks_v2 WHERE chunk_id = ANY(%(ids)s)"
+_CHUNK_VERIFY_SQL = (
+    "SELECT c.chunk_id, c.created_at, l.status AS law_status\n"
+    "FROM law_chunks_v2 c LEFT JOIN laws l ON l.id = c.law_id\n"
+    "WHERE c.chunk_id = ANY(%(ids)s)"
 )
-
-_CHUNK_SNAPSHOT_SQL = "SELECT max(created_at) AS m FROM law_chunks_v2"
 
 # 条级摘录上限：单条条文超过此长度时截断并如实标注 truncated。
 _EXCERPT_MAX_CHARS = limits.MAX_EXCERPT_CHARS
@@ -452,19 +453,17 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             with_payload=True,
         )
         points = list(getattr(response, "points", []) or [])
-        # as_of：chunk 行入库时间（逐点），Qdrant payload 不含该字段；
-        # 未回表命中的点回退到 chunk 表全量导出快照（max(created_at)）。
+        # 逐点回表确认 chunk 仍在 law_chunks_v2（索引可能滞后于 reconcile）。
+        # 查不到行的点是幽灵，直接丢弃；不得用全表快照日期兜底掩盖。
         stable_ids = [
             "{}:{}".format((p.payload or {}).get("law_id"), (p.payload or {}).get("chunk_no", 0))
             for p in points
         ]
         pool = get_pool(_LAW_DB_ENV, settings.law_database_url)
-        created = {
-            r["chunk_id"]: r["created_at"]
-            for r in fetch_all(pool, _CHUNK_CREATED_AT_SQL, {"ids": stable_ids})
+        verified = {
+            r["chunk_id"]: r
+            for r in fetch_all(pool, _CHUNK_VERIFY_SQL, {"ids": stable_ids})
         }
-        snap_row = fetch_one(pool, _CHUNK_SNAPSHOT_SQL) or {}
-        snapshot_as_of = _as_of_date(snap_row.get("m"))
 
         results = []
         for p in points:
@@ -472,20 +471,26 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             law_id = "" if pl.get("law_id") is None else str(pl.get("law_id"))
             chunk_no = int(pl.get("chunk_no") or 0)
             stable_id = f"{law_id}:{chunk_no}"
+            row = verified.get(stable_id)
+            if not row:
+                continue  # ghost point: removed from law_chunks_v2
+            law_status = row.get("law_status")
+            if _lifecycle_status(law_status) == "repealed":
+                continue  # default excludes repealed laws
             item = {
                 "law_id": law_id,
                 "chunk_no": chunk_no,
                 "title": pl.get("title"),
                 "category": pl.get("category"),
                 "law_type": pl.get("law_type"),
-                "law_status": pl.get("law_status"),
+                "law_status": law_status if law_status is not None else pl.get("law_status"),
                 "publish": _iso(pl.get("publish")),
                 "chunk_text": pl.get("chunk_text"),
                 "score": round(float(p.score), 6),
                 "point_id": str(p.id),
                 "brand": _BRAND,
             }
-            as_of = _as_of_date(created.get(stable_id)) or snapshot_as_of
+            as_of = _as_of_date(row.get("created_at"))
             results.append(with_provenance(item, Provenance(_SOURCE_CHUNKS, stable_id, as_of)))
         ensure_provenance(results)
         results = rerank(results, q, top_k)
