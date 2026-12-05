@@ -331,6 +331,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         title_query: str,
         doc_type: str | None = None,
         province: str | None = None,
+        cause: str | None = None,
         start_year: int | None = None,
         end_year: int | None = None,
         limit: int = 50,
@@ -340,6 +341,9 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         案号内嵌于标题（如「（2024）京01民初1号」），无需单独案号参数。
         结果逐条携带 provenance（source=wenshu_db.judgments, stable_id=doc_id）。
         与 business-mcp wenshu_search 等价迁移（lex-platform-v1 task 7.1）。
+
+        cause: 案由（如「劳动争议」），经 dict_texts（"列"='案由'）解析为案由引用
+            后做结构化过滤；不传时走旧路径，旧调用行为不变。title_query 仍为主体锚。
         """
         q = (title_query or "").strip()
         if not q:
@@ -386,6 +390,19 @@ def register(mcp: FastMCP, settings: Settings) -> None:
                             "brand": _BRAND}
                 params["province_refs"] = [r["ref_key"] for r in refs]
                 filter_sql += '  AND j."省引用" = ANY(%(province_refs)s)\n'
+            cause_txt = (cause or "").strip() or None
+            if cause_txt is not None:
+                refs = fetch_all(
+                    pool,
+                    'SELECT ref_key FROM dict_texts WHERE "列" = %(col)s'
+                    " AND txt = %(val)s",
+                    {"col": "案由", "val": cause_txt},
+                )
+                if not refs:
+                    return {"results": [], "count": 0, "truncated": False,
+                            "brand": _BRAND}
+                params["cause_refs"] = [r["ref_key"] for r in refs]
+                filter_sql += '  AND j."案由引用" = ANY(%(cause_refs)s)\n'
             if start_year is not None:
                 params["start_year"] = int(start_year)
                 filter_sql += '  AND j."判决年份" >= %(start_year)s\n'

@@ -245,6 +245,52 @@ async def test_search_dict_filter_miss_returns_empty_without_candidates(monkeypa
     assert len(captured["fetch_all"]) == 1  # 只查了 dict_texts
 
 
+async def test_search_cause_dict_miss_returns_empty_without_candidates(monkeypatch):
+    """案由字典未命中：如实空结果，不查 judgments（与 doc_type/province 同形）。"""
+    captured = _install_search(monkeypatch, [], ref_rows=[])
+
+    def no_candidates(pool, sql, params):
+        raise AssertionError("案由字典未命中时不应查 judgments")
+
+    monkeypatch.setattr(tools_case, "_fetch_candidates", no_candidates)
+    async with Client(create_server()) as client:
+        result = await client.call_tool(
+            "wenshu_search", {"title_query": "华为技术有限公司",
+                              "cause": "劳动争仪"})
+    assert result.data["count"] == 0
+    assert len(captured["fetch_all"]) == 1  # 只查了 dict_texts
+
+
+async def test_search_cause_filter_applies_to_every_segment(monkeypatch):
+    """cause 解析为案由引用后，MUST 同时裁剪 exact/prefix/contains 三段。"""
+    q = "华为技术有限公司"
+    titles = {"c1": q, "c2": f"{q}劳动争议"}
+    captured: list = []
+
+    def fake_candidates(pool, sql, params):
+        captured.append(sql)
+        return [{"doc_id": i, "标题": t} for i, t in titles.items()]
+
+    def fake_fetch_all(pool, sql, params=()):
+        if "FROM dict_texts" in sql:
+            assert params["col"] == "案由"
+            return [{"ref_key": 1}]
+        return [_detail_row(i, t) for i, t in titles.items()]
+
+    monkeypatch.setattr(tools_case, "get_pool", lambda env, url: object())
+    monkeypatch.setattr(tools_case, "_fetch_candidates", fake_candidates)
+    monkeypatch.setattr(tools_case, "fetch_all", fake_fetch_all)
+
+    async with Client(create_server()) as client:
+        result = await client.call_tool(
+            "wenshu_search", {"title_query": q, "cause": "劳动争议", "limit": 50})
+
+    assert result.data["count"] == 2
+    assert len(captured) == 3
+    for sql in captured:
+        assert '"案由引用" = ANY(%(cause_refs)s)' in sql
+
+
 async def test_search_applies_filters_to_every_segment(monkeypatch):
     """省/年份/类型过滤 MUST 同时裁剪 exact/prefix 段。
 
@@ -450,10 +496,11 @@ async def test_tool_signatures_and_docstrings_preserved():
 
     s = tools["wenshu_search"]
     props = set(schema(s)["properties"])
-    assert props == {"title_query", "doc_type", "province",
+    assert props == {"title_query", "doc_type", "province", "cause",
                      "start_year", "end_year", "limit"}
     assert schema(s)["required"] == ["title_query"]
     assert schema(s)["properties"]["limit"].get("default") == 50
+    assert schema(s)["properties"]["cause"].get("default") is None
     desc = s.description or ""
     assert "ranked exact > prefix > contains" in desc
     assert "provenance（source=wenshu_db.judgments, stable_id=doc_id）" in desc

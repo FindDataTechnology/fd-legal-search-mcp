@@ -15,7 +15,7 @@ CASE_RESEARCH = """# 类案检索闭环（多步组合）
 
 ## 顺序与形状契约
 
-1. **`wenshu_search(title_query, doc_type?, province?, start_year?, end_year?)`
+1. **`wenshu_search(title_query, doc_type?, province?, cause?, start_year?, end_year?)`
    定位候选**
    - 案号内嵌于标题（如「（2024）京01民初1号」），无需单独案号参数
    - 输出 `results[].doc_id` 与 `has_body`；`has_body=false` 表示正文未入库
