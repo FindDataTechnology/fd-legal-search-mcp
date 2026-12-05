@@ -245,20 +245,53 @@ async def test_search_dict_filter_miss_returns_empty_without_candidates(monkeypa
     assert len(captured["fetch_all"]) == 1  # 只查了 dict_texts
 
 
-async def test_search_cause_dict_miss_returns_empty_without_candidates(monkeypatch):
-    """案由字典未命中：如实空结果，不查 judgments（与 doc_type/province 同形）。"""
-    captured = _install_search(monkeypatch, [], ref_rows=[])
+async def test_search_cause_unknown_rejects_with_invalid_filter(monkeypatch):
+    """非法案由：返回 invalid_filter + valid_causes 样本与总数，不查 judgments。"""
+    captured: list = []
 
-    def no_candidates(pool, sql, params):
-        raise AssertionError("案由字典未命中时不应查 judgments")
+    def fake_candidates(pool, sql, params):
+        raise AssertionError("非法案由不应查 judgments")
 
-    monkeypatch.setattr(tools_case, "_fetch_candidates", no_candidates)
+    def fake_fetch_all(pool, sql, params=()):
+        captured.append({"sql": sql, "params": params})
+        if "LIMIT" in sql:
+            return [{"txt": "劳动争议"}, {"txt": "买卖合同纠纷"}]
+        if "count(*)" in sql:
+            return [{"n": 13903}]
+        return []  # ref 解析未命中
+
+    monkeypatch.setattr(tools_case, "get_pool", lambda env, url: object())
+    monkeypatch.setattr(tools_case, "_fetch_candidates", fake_candidates)
+    monkeypatch.setattr(tools_case, "fetch_all", fake_fetch_all)
+
     async with Client(create_server()) as client:
         result = await client.call_tool(
             "wenshu_search", {"title_query": "华为技术有限公司",
                               "cause": "劳动争仪"})
-    assert result.data["count"] == 0
-    assert len(captured["fetch_all"]) == 1  # 只查了 dict_texts
+    data = result.data
+    assert data["status"] == "invalid_filter"
+    assert data["field"] == "cause"
+    assert data["valid_causes"] == ["劳动争议", "买卖合同纠纷"]
+    assert data["valid_causes_total"] == 13903
+    # 字典解析 + 样本 + 总数，三次字典查询，未触 judgments
+    assert len(captured) == 3
+
+
+async def test_search_without_cause_keeps_legacy_path(monkeypatch):
+    """不传 cause：旧路径逐字不变——无案由 ref 参数、不做事由字典解析。"""
+    candidates = [{"doc_id": "c1", "标题": "民间借贷纠纷一审判决书"}]
+    details = [_detail_row("c1", "民间借贷纠纷一审判决书")]
+    captured = _install_search(monkeypatch, candidates, details)
+
+    async with Client(create_server()) as client:
+        result = await client.call_tool(
+            "wenshu_search", {"title_query": "民间借贷纠纷", "limit": 50})
+    data = result.data
+    assert data["count"] == 1
+    assert data["results"][0]["doc_id"] == "c1"
+    # 旧路径不携带案由过滤参数，也不查案由字典
+    assert "cause_refs" not in captured["candidate_params"]
+    assert not any("案由" in str(f["params"]) for f in captured["fetch_all"])
 
 
 async def test_search_cause_filter_applies_to_every_segment(monkeypatch):

@@ -62,6 +62,10 @@ _CANDIDATE_CAP = 2000
 _HEAD_CAP = 50        # exact 段窗口（ILIKE 无通配，trgm 可用）
 _PREFIX_CAP = 500     # prefix 段窗口（ILIKE x%）
 
+#: 非法案由拒绝时回给调用方的可用案由样本条数；总数另带 ``valid_causes_total``，
+#: 不把 1.3 万行字典整包返回。
+_CAUSE_VALID_SAMPLE = 20
+
 #: 正文返回上限（字符）；超出截断并如实标注 + 给出续读游标。
 #: 20 万字符的中文正文约等于 20 万 token——足以独占一次对话的上下文预算，
 #: 而实测单篇最大约 41KB，也就是说旧上限只在最坏情况下起作用、一旦起作用
@@ -343,7 +347,9 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         与 business-mcp wenshu_search 等价迁移（lex-platform-v1 task 7.1）。
 
         cause: 案由（如「劳动争议」），经 dict_texts（"列"='案由'）解析为案由引用
-            后做结构化过滤；不传时走旧路径，旧调用行为不变。title_query 仍为主体锚。
+            后做结构化过滤；不在字典内时返回 ``invalid_filter`` + ``valid_causes``
+            样本与总数，不静默空查；不传时走旧路径，旧调用行为不变。
+            title_query 仍为主体锚。
         """
         q = (title_query or "").strip()
         if not q:
@@ -399,8 +405,25 @@ def register(mcp: FastMCP, settings: Settings) -> None:
                     {"col": "案由", "val": cause_txt},
                 )
                 if not refs:
-                    return {"results": [], "count": 0, "truncated": False,
-                            "brand": _BRAND}
+                    sample = fetch_all(
+                        pool,
+                        'SELECT txt FROM dict_texts WHERE "列" = %(col)s'
+                        " ORDER BY ref_key LIMIT %(cap)s",
+                        {"col": "案由", "cap": _CAUSE_VALID_SAMPLE},
+                    )
+                    total = fetch_all(
+                        pool,
+                        'SELECT count(*) AS n FROM dict_texts'
+                        ' WHERE "列" = %(col)s',
+                        {"col": "案由"},
+                    )
+                    return {
+                        "status": "invalid_filter",
+                        "field": "cause",
+                        "valid_causes": [r["txt"] for r in sample],
+                        "valid_causes_total": total[0]["n"] if total else 0,
+                        "brand": _BRAND,
+                    }
                 params["cause_refs"] = [r["ref_key"] for r in refs]
                 filter_sql += '  AND j."案由引用" = ANY(%(cause_refs)s)\n'
             if start_year is not None:
