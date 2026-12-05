@@ -294,6 +294,23 @@ async def test_search_without_cause_keeps_legacy_path(monkeypatch):
     assert not any("案由" in str(f["params"]) for f in captured["fetch_all"])
 
 
+async def test_search_legacy_path_with_space_inside_returns_empty(monkeypatch):
+    """旧路径带空格：不自动去空格/改写，按字面 ILIKE 匹配 → 0 行（1.3 基线）。"""
+    candidates = [{"doc_id": "c1", "标题": "华为技术有限公司劳动争议二审民事判决书"}]
+    details = [_detail_row("c1", "华为技术有限公司劳动争议二审民事判决书")]
+    captured = _install_search(monkeypatch, candidates, details)
+
+    async with Client(create_server()) as client:
+        result = await client.call_tool(
+            "wenshu_search", {"title_query": "华为技术有限公司 劳动争议", "limit": 50})
+    data = result.data
+    assert data["count"] == 0
+    assert data["results"] == []
+    # 空格原样进入 LIKE pattern（旧行为：没有空格容错）
+    assert " " in captured["candidate_params"]["pattern"]
+    assert "cause_refs" not in captured["candidate_params"]
+
+
 async def test_search_cause_filter_applies_to_every_segment(monkeypatch):
     """cause 解析为案由引用后，MUST 同时裁剪 exact/prefix/contains 三段。"""
     q = "华为技术有限公司"
