@@ -31,6 +31,7 @@ class Settings:
     embed_api_key: str | None
     embed_model: str
     embed_dim: int
+    embed_local_path: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -49,4 +50,5 @@ class Settings:
             embed_api_key=_env("FDLEX_EMBED_API_KEY"),
             embed_model=_env("FDLEX_EMBED_MODEL", "Qwen/Qwen3-Embedding-0.6B") or "",
             embed_dim=int(_env("FDLEX_EMBED_DIM", "1024") or "1024"),
+            embed_local_path=_env("FDLEX_EMBED_LOCAL_PATH"),
         )
