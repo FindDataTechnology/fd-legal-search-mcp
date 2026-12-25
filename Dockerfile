@@ -17,6 +17,9 @@ WORKDIR /app
 COPY line-manifest.json ./
 COPY pyproject.toml README.md ./
 COPY fd_legal_search_mcp ./fd_legal_search_mcp
+# 检索评测金集/跑分器随镜像发布：K8s CronJob 用同一镜像做定时回归门。
+COPY tool-surface.json ./
+COPY eval ./eval
 
 RUN if [ -n "$PIP_INDEX_URL" ]; then pip install --no-cache-dir -i "$PIP_INDEX_URL" .; else pip install --no-cache-dir .; fi \
  && useradd -m -u 1000 appuser
