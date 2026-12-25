@@ -1,11 +1,11 @@
 {
- "generated_at": "2026-11-05T21:50:16.682559+00:00",
- "source_sha": "2bd0ab0",
+ "generated_at": "2026-12-25T21:35:13.666690+00:00",
+ "source_sha": "3244b43",
  "domains": {
   "case": {
-   "ndcg10": 0.6207,
-   "hit5": 0.6,
-   "mrr": 0.6167
+   "ndcg10": 1.0,
+   "hit5": 1.0,
+   "mrr": 1.0
   },
   "guide": {
    "ndcg10": 1.0,
@@ -21,10 +21,10 @@
  "core": {
   "metric": "ndcg@10",
   "per_domain": {
-   "case": 0.6207,
+   "case": 1.0,
    "guide": 1.0,
    "law": 1.0
   },
-  "macro": 0.8736
+  "macro": 1.0
  }
 }

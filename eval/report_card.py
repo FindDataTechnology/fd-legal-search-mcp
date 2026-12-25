@@ -71,7 +71,7 @@ def build_card(
     lines.append("")
     lines.append("## 口径与诚实边界")
     lines.append("")
-    lines.append("- 二元相关判定：命中金集期望 stable_id 集即相关；排序深度 10，hit 截断 5。")
+    lines.append("- 二元相关判定：`case` 域按金集期望标题组（`expected_titles`）判相关，`law`/`guide` 按 `expected_stable_id` 判相关；排序深度 10，hit 截断 5。")
     lines.append("- 金集锚定当前库实查（`eval/golden/legal-retrieval.jsonl`）；语料或排序变更后应复跑并用 5% 相对降幅门对照 baseline。")
     lines.append("- 本卡只报检索质量，不评价生成式回答质量；未实跑的指标不写入。")
     lines.append("")
