@@ -195,7 +195,12 @@ _LAW_CANDIDATES_SQL = (
     "SELECT id, title, category, type, status, publish, expiry, created_at\n"
     "FROM laws WHERE title ILIKE %(pattern)s"
 )
-_LAW_CONTENT_SQL = "SELECT content FROM laws WHERE id = %(law_id)s"
+# 条号定位：库内正则判定后只回三态布尔（见 _article_located_db），不再整列拉 content。
+_LAW_LOCATED_SQL = (
+    "SELECT CASE WHEN content IS NULL OR content = '' THEN NULL "
+    "WHEN content ~ %(pattern)s THEN true ELSE false END AS located "
+    "FROM laws WHERE id = %(law_id)s"
+)
 _GUIDE_BY_NO_SQL = (
     "SELECT source_id, case_no, doc_type, title, reference_status, reference_note,\n"
     "       publish_at, listed_at\n"
@@ -210,12 +215,8 @@ def _resolve_law(pool: Any, title: str) -> dict[str, Any] | None:
     return min(rows, key=lambda r: _rank_key(r, title.strip().lower()))
 
 
-def _article_located(content: str | None, article: int | None, article_raw: str | None) -> bool | None:
-    """正文里能否在行首定位到「第X条」条头；content 缺失返回 None（未知）。"""
-    if not content:
-        return None
-    if article is None:
-        return None
+def _article_pattern(article: int, article_raw: str | None) -> str:
+    """条头正则：行首「第X条」，X 覆盖阿拉伯数字 / 中文数字 / 原文写法。"""
     cands = {str(article)}
     cn = _int_to_cn(article)
     if cn:
@@ -223,8 +224,32 @@ def _article_located(content: str | None, article: int | None, article_raw: str 
     if article_raw:
         cands.add(article_raw.translate(_FW_DIGITS))
     alt = "|".join(sorted({re.escape(c) for c in cands if c}))
-    pat = re.compile(r"(?m)^[ \t　]*第\s*(?:" + alt + r")\s*条")
-    return bool(pat.search(content))
+    return r"(?m)^[ \t　]*第\s*(?:" + alt + r")\s*条"
+
+
+def _article_located(content: str | None, article: int | None, article_raw: str | None) -> bool | None:
+    """正文里能否在行首定位到「第X条」条头；content 缺失返回 None（未知）。"""
+    if not content:
+        return None
+    if article is None:
+        return None
+    return bool(re.search(_article_pattern(article, article_raw), content))
+
+
+def _article_located_db(pool: Any, law_id: Any, article: int | None, article_raw: str | None) -> bool | None:
+    """条号定位在库内判（三态：true 命中 / false 未命中 / None 正文缺失）。
+
+    laws.content 常达数百 KB（民法典约 13 万字），整列拉回进程再匹配既多传数据，
+    又会被跨网链路抖动放大（实测某节点拉 120KB 中文文本耗时 19s+，整列超时）。
+    改由 PostgreSQL 正则 `~` 只回一个布尔值，语义与 _article_located 完全一致。
+    """
+    if article is None:
+        return None
+    row = fetch_one(pool, _LAW_LOCATED_SQL, {
+        "law_id": law_id, "pattern": _article_pattern(article, article_raw)})
+    if row is None:
+        return None
+    return row.get("located")
 
 
 def _verify_statute(pool: Any, item: dict[str, Any]) -> dict[str, Any]:
@@ -267,8 +292,7 @@ def _verify_statute(pool: Any, item: dict[str, Any]) -> dict[str, Any]:
 
     # effective：再核条号（若引了条）
     if item.get("article") is not None:
-        content_row = fetch_one(pool, _LAW_CONTENT_SQL, {"law_id": row.get("id")})
-        located = _article_located((content_row or {}).get("content"), item["article"], item.get("article_raw"))
+        located = _article_located_db(pool, row.get("id"), item["article"], item.get("article_raw"))
         if located is False:
             out["verdict"] = "warn"
             out["note"] = (

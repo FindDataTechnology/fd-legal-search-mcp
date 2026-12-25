@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -57,9 +58,11 @@ def wired(monkeypatch):
             if "FROM laws WHERE title ILIKE" in sql:
                 needle = str(params["pattern"]).strip("%").lower()
                 return [r for r in laws if needle in (r["title"] or "").lower()]
-            if "SELECT content FROM laws WHERE id" in sql:
+            if "AS located" in sql:
                 c = contents.get(params["law_id"])
-                return [{"content": c}] if c is not None else []
+                if c is None:
+                    return [{"located": None}]
+                return [{"located": bool(re.search(params["pattern"], c))}]
             if "FROM guide_cases WHERE doc_type = 'case'" in sql:
                 return [g for g in guides if g.get("case_no") == params["no"]]
             raise AssertionError(f"假数据源未覆盖的 SQL: {sql[:120]}")
