@@ -6,7 +6,7 @@
   "hosting": [
     "shared-instance"
   ],
-  "description": "识律（lex 线）法律检索 MCP：法条检索与条级引用解析、类案（裁判文书）检索、指导案例检索、五源法律语料检索。逐结果溯源，可私有化部署。",
+  "description": "识律（lex 线）法律检索 MCP：法条检索与条级引用解析、类案（裁判文书）检索、指导案例检索、五源法律语料检索。逐结果溯源，可私有化部署。新增 authority_verify 引证核验（法规/指导案例现行状态）。",
   "skills_eligible_for_packs": [
     "civil-nine-step-workflow",
     "labor-arbitration-workflow",
@@ -78,6 +78,12 @@
       "openWorldHint": false
     },
     "legal_docs_read": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "authority_verify": {
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -225,6 +231,29 @@
           "doc",
           "count"
         ]
+      },
+      "authority_verify": {
+        "top": [
+          "as_of",
+          "summary",
+          "citations",
+          "truncated",
+          "source",
+          "brand",
+          "note"
+        ],
+        "item_keys": [
+          "citation",
+          "kind",
+          "title",
+          "article",
+          "verdict",
+          "found",
+          "status",
+          "note",
+          "law_id",
+          "provenance"
+        ]
       }
     },
     "undeclared": [],
@@ -289,11 +318,23 @@
       ],
       "notes": "已接线（2026-10-19，finance-legal-trust-gates §5）。与 business-mcp 同名工具语义等价：exact>prefix>contains 排序（SQL 内排序后再取窗口，limit 为单页上限 200，truncated=true 时用 next_offset 续读）、source 与 doc_type 封闭词表（非法值返回 invalid_filter + valid_sources/valid_doc_types，doc_type 真库仅 7 值）、正文未抓取时 content 键缺席并附 note。额外契约：每条结果带 provenance 三件套。实况核验：安全生产法/民法典/监察法 三查询计数与 SQL 基线逐一相同（1/1/8），source 过滤生效，read 命中 18885 返回正文、未知 id 返回 not_found。",
       "promote_when": "已达成（2026-10-19）：task 7.1 接线完成 + 与 business-mcp 等价对账通过 + 本组改判 commercial"
+    },
+    {
+      "group": "authority",
+      "level": "commercial",
+      "tools": [
+        "authority_verify"
+      ],
+      "data_sources": [
+        "law_db.laws（法规状态 + 正文条头）",
+        "law_db.guide_cases（指导案例 reference_status）"
+      ],
+      "notes": "引证核验：从文本抽取《法规》第X条 / 指导案例N号 / 普通案号，回表核现行状态。verdict ∈ {ok, warn, fail, unverified}；warn 覆盖已修改/尚未生效/未知/条号未定位；fail 覆盖已废止/失效/不再参照；unverified=本库无可核源（未命中或普通案号，指向 wenshu_search），不代表引用错误。逐条附 provenance，封闭语料只读。"
     }
   ],
   "registry": {
     "entry_path": "/fd-legal-search-mcp",
     "upstream": "<upstream-mcp-endpoint>",
-    "expected_tool_count": 10
+    "expected_tool_count": 11
   }
 }

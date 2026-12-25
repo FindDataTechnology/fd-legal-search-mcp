@@ -24,8 +24,9 @@
 | `wenshu_search` / `wenshu_read` | 类案检索 / 裁判文书正文 | `wenshu_db`（3,700 万篇，见上方口径注）+ RustFS zstd 块 | task 1.3 |
 | `guide_cases_search` / `guide_cases_read` | 指导案例检索 / 读取 | `law_db.guide_cases`（278+15） | task 1.4 |
 | `legal_docs_search` / `legal_docs_read` | 五源语料检索 / 读取 | `law_db.legal_documents`（47,256 篇） | task 7.1（迁自 business-mcp，等价对账） |
+| `authority_verify` | 引证核验（《法规》第X条 / 指导案例 / 案号 → 现行状态 verdict） | `law_db.laws` + `law_db.guide_cases` | 2026-12-25 良律工作台 P1（只读，逐条 provenance） |
 
-全部工具均已在册并接线（2026-10-19 起 10/10 commercial）；上游不可用或参数缺失时以结构化错误如实回报（含 upstream/tracking），不返回编造数据；未命中一律如实返回空结果。
+全部工具均已在册并接线（2026-10-19 起 10/10 commercial；2026-12-25 增 `authority_verify` 共 11/11）；上游不可用或参数缺失时以结构化错误如实回报（含 upstream/tracking），不返回编造数据；未命中一律如实返回空结果。
 
 ## 溯源契约
 

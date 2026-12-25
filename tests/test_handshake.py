@@ -18,6 +18,7 @@ EXPECTED_TOOLS = {
     "guide_cases_read",
     "legal_docs_search",
     "legal_docs_read",
+    "authority_verify",
 }
 
 

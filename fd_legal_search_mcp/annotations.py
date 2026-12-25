@@ -1,6 +1,6 @@
 """工具行为属性（mcp-tool-annotations）。
 
-**本服务 10 个工具全部只读**：检索、读取、条级引用解析都只查询既有语料，
+**本服务 11 个工具全部只读**：检索、读取、条级引用解析都只查询既有语料，
 不写任何持久状态、不落缓存、不改索引。故 `readOnlyHint` 全为真。
 
 `openWorldHint` 全部为假——这里值得说清判据，否则很容易照着"调了外部服务
@@ -31,7 +31,7 @@ READ_ONLY: dict[str, Any] = {
     "openWorldHint": False,
 }
 
-#: 工具名 → 属性。10 个工具用同一份（内容相同仍逐名登记：这样新增工具漏登记
+#: 工具名 → 属性。11 个工具用同一份（内容相同仍逐名登记：这样新增工具漏登记
 #: 会在 selfcheck 里报出来，而不是靠"默认值恰好对"）。
 TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
     name: dict(READ_ONLY)
@@ -46,6 +46,7 @@ TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
         "guide_cases_read",
         "legal_docs_search",
         "legal_docs_read",
+        "authority_verify",
     )
 }
 

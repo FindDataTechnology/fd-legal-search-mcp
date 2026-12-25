@@ -26,3 +26,22 @@ def test_regression_gate_threshold():
     assert not failed(0.0, 0.0)      # 基线 0 → 不判
     assert not failed(0.5, 0.48)     # 4% 降幅 → 过
     assert failed(0.5, 0.47)         # 6% 降幅 → 拦
+
+
+def test_report_card_renders_metrics_and_surface():
+    """评测报告卡（eval/report_card.py）：从 latest/baseline/golden/tool-surface 渲染。"""
+    from eval.report_card import build_card
+
+    latest = json.loads((GOLDEN.parents[1] / "latest.json").read_text(encoding="utf-8"))
+    surface = json.loads((GOLDEN.parents[2] / "tool-surface.json").read_text(encoding="utf-8"))
+    card = build_card(
+        latest,
+        latest,
+        {"total": 3, "by_domain": {"law": 3}},
+        surface,
+    )
+    assert f"**{latest['core']['macro']}**" in card
+    assert "| law |" in card
+    assert "| case |" in card
+    assert f"{surface['registry']['expected_tool_count']} 个工具" in card
+    assert "不评价生成式回答质量" in card

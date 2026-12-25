@@ -49,6 +49,12 @@ MAX_CHUNK_WINDOW = 500
 #: 条级引用解析里单条摘录的字符上限（引用场景只需要上下文，不需要全文）。
 MAX_EXCERPT_CHARS = 2_000
 
+#: 引证核验（authority_verify）单次最多核验的引证条数（超出截断并置 truncated）。
+MAX_CITATIONS = 50
+
+#: 引证核验的输入文本字符上限（超出截尾，避免整篇大文件逐条回表）。
+MAX_CITATION_TEXT_CHARS = 20_000
+
 
 def clamp(value: Any, *, low: int, high: int) -> int:
     """把调用方给的数值夹到 [low, high]；非数值或 None 取 low。

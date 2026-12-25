@@ -1,8 +1,8 @@
 """工具行为属性契约（mcp-tool-annotations）。
 
-本服务 10 个工具全部只读——检索、读取、条级引用解析都只查既有语料，不写库、
-不落缓存、不改索引。这条断言看着简单，但它是**自动批准策略的前提**：客户端
-要敢不弹确认就调这 10 个工具，靠的正是"全都只读"这件事在协议层可见。
+本服务 11 个工具全部只读——检索、读取、条级引用解析、引证核验都只查既有语料，
+不写库、不落缓存、不改索引。这条断言看着简单，但它是**自动批准策略的前提**：客户端
+要敢不弹确认就调这 11 个工具，靠的正是"全都只读"这件事在协议层可见。
 
 另有一条容易误判的属性：`openWorldHint` 全为假。判据是"结果是否取决于不可枚举
 且会变化的外部集合"——LLM 与网页搜索是，本服务的封闭语料（law_db 三表 +
@@ -37,14 +37,14 @@ def runtime() -> dict[str, dict]:
     return asyncio.run(go())
 
 
-def test_all_ten_tools_are_readonly(runtime):
-    assert len(runtime) == 10
+def test_all_eleven_tools_are_readonly(runtime):
+    assert len(runtime) == 11
     for name, a in runtime.items():
         assert a["readOnlyHint"] is True, f"{name} 只读却未标只读"
         assert a["destructiveHint"] is False, f"{name} 无删除/改写接口，不应标破坏性"
 
 
-def test_all_ten_tools_are_idempotent(runtime):
+def test_all_eleven_tools_are_idempotent(runtime):
     for name, a in runtime.items():
         assert a["idempotentHint"] is True, f"{name} 只读查询应可安全重放"
 

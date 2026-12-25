@@ -11,7 +11,7 @@ import functools
 
 from fastmcp import FastMCP
 
-from . import tools_case, tools_corpus, tools_guide, tools_law
+from . import tools_authority, tools_case, tools_corpus, tools_guide, tools_law
 from .config import Settings
 from . import workflows
 
@@ -35,6 +35,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
     tools_case.register(mcp, settings)
     tools_guide.register(mcp, settings)
     tools_corpus.register(mcp, settings)
+    tools_authority.register(mcp, settings)
 
     # 工作流级知识随服务暴露（mcp-surface-contract 组 7）：调用方需要时才拉取，
     # 不必塞进每个工具的 description 里被反复读进上下文。

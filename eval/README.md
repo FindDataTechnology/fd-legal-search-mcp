@@ -5,6 +5,7 @@
 - `run_retrieval_eval.py` — 直调工具闭包跑分（nDCG@10/hit@5/MRR 分域分解）。
   `--baseline eval/baseline.json` 对照，5% 相对降幅门（exit 2）。
 - `baseline.json` — 首轮基线（诚实基线：case 域 0.1 = 排序契约缺陷被金集首证时的状态）。
+- `report_card.py` → `REPORT_CARD.md` — 对外一页评测报告卡（分域 nDCG@10/hit@5/MRR + 基线 Δ + 工具面只读数），只读仓库内 JSON，不连库。
 
 ## 已证缺陷（金集首功）
 wenshu_search 候选阶段「无序 LIMIT 2000」在 contains 命中 >> 2000 时把 exact/prefix 段
